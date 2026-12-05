@@ -44,11 +44,24 @@ describe('notifySlack', () => {
     const [url, payload] = vi.mocked(axios.post).mock.calls[0];
     expect(url).toBe('https://hooks.slack.com/services/T0/B0/xxx');
     const text = (payload as { text: string }).text;
-    // Slack mrkdwn: Discord용 **볼드**가 *볼드*로 변환되어야 함
     expect(text).not.toContain('**');
     expect(text).toContain('*인터넷 속도 측정 결과*');
     expect(text).toContain('432.1 Mbps');
     expect(text).toContain('이의신청: 완료');
+  });
+
+  it('should preserve literal asterisks in an error message', async () => {
+    vi.mocked(axios.post).mockResolvedValueOnce({ data: 'ok' });
+
+    await notifySlack('https://hooks.slack.com/services/T0/B0/xxx', {
+      ...baseRecord,
+      error: '응답 **본문**과 **인터넷 속도 측정 결과**를 찾지 못했습니다',
+    });
+
+    const [, payload] = vi.mocked(axios.post).mock.calls[0];
+    expect((payload as { text: string }).text).toContain(
+      '응답 **본문**과 **인터넷 속도 측정 결과**를 찾지 못했습니다',
+    );
   });
 
   it('should return false when the webhook request fails', async () => {

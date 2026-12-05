@@ -171,10 +171,10 @@ export function buildCli(): Command {
           default: existing?.notification.discord_webhook || "",
         },
         {
-          type: "input",
+          type: "password",
           name: "slack_webhook",
-          message: "Slack 웹훅 URL (없으면 엔터):",
-          default: existing?.notification.slack_webhook || "",
+          message: "Slack 웹훅 URL (엔터 시 기존 값 유지, 없으면 엔터):",
+          mask: "*",
         },
         {
           type: "input",
@@ -225,7 +225,8 @@ export function buildCli(): Command {
         },
         notification: {
           discord_webhook: answers.discord_webhook,
-          slack_webhook: answers.slack_webhook,
+          slack_webhook:
+            answers.slack_webhook || existing?.notification.slack_webhook || "",
           telegram_bot_token: answers.telegram_token,
           telegram_chat_id: telegramChatId,
         },

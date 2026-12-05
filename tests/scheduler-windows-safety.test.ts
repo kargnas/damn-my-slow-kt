@@ -22,12 +22,14 @@ describe('installWindows replacement order', () => {
       name: WINDOWS_TASK_NAME,
       path: WINDOWS_TASK_PATH,
       description: WINDOWS_TASK_DESCRIPTION,
+      xml: '<Task><RegistrationInfo /></Task>',
       actions: ['node.exe old run'],
     };
     const manual = {
       name: 'Manual task',
       path: '\\Custom\\',
       description: '사용자 작업',
+      xml: '<Task><RegistrationInfo /></Task>',
       actions: ['damn-my-slow-kt run'],
     };
     const calls: Array<{ file: string; args: string[] }> = [];
@@ -58,6 +60,67 @@ describe('installWindows replacement order', () => {
     expect(calls).toHaveLength(2);
     const secondScript = Buffer.from(calls[1].args[calls[1].args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
     expect(secondScript).toContain('Unregister-ScheduledTask');
-    expect(secondScript).not.toContain('Register-ScheduledTask');
+    expect(secondScript).toContain('Register-ScheduledTask -TaskName \'damn-my-slow-kt\'');
+    expect(secondScript).toContain('Register-ScheduledTask -TaskName $task.Name -TaskPath $task.Path -Xml $task.Xml');
+  });
+
+  it('fails before deletion when a task snapshot is missing', async () => {
+    const { installWindows, WINDOWS_TASK_NAME, WINDOWS_TASK_PATH } = await import('../src/scheduler');
+    const manual = {
+      name: 'Manual task',
+      path: '\\Custom\\',
+      description: '사용자 작업',
+      actions: ['damn-my-slow-kt run'],
+      xml: '',
+    };
+    execFileSync.mockImplementationOnce(() => JSON.stringify([manual]));
+
+    const config = {
+      _config_version: 3,
+      credentials: { id: '', password: '' },
+      phone: '',
+      plan: { speed_mbps: 1000 },
+      schedule: {
+        time: '04:00',
+        timezone: 'Asia/Seoul',
+        max_attempts: 1,
+        retry_interval_minutes: 120,
+        stop_on_complaint_success: true,
+      },
+      notification: { discord_webhook: '', telegram_bot_token: '', telegram_chat_id: '' },
+      headless: true,
+      db_path: '/tmp/history.db',
+    };
+
+    expect(() => installWindows(config, '/tmp/config.yaml', { replaceManualTasks: [manual] })).toThrow(/복구/);
+    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(manual.name).toBe('Manual task');
+    expect(WINDOWS_TASK_NAME).toBe('damn-my-slow-kt');
+    expect(WINDOWS_TASK_PATH).toBe('\\');
+  });
+});
+
+describe('buildWindowsReplacementScript', () => {
+  it('captures the same-name manual task and restores all snapshots on failure', async () => {
+    const { buildWindowsReplacementScript, WINDOWS_TASK_NAME, WINDOWS_TASK_PATH } = await import('../src/scheduler');
+    const manual = {
+      name: WINDOWS_TASK_NAME,
+      path: WINDOWS_TASK_PATH,
+      description: '사용자 작업',
+      actions: ['manual-command.exe'],
+      xml: '<Task><RegistrationInfo /></Task>',
+    };
+    const script = buildWindowsReplacementScript({
+      action: { execute: 'node.exe', arguments: 'run' },
+      times: [{ hour: 4, minute: 0 }],
+      manualTasks: [manual],
+      automaticTask: null,
+    });
+
+    expect(script).toContain('Unregister-ScheduledTask -TaskName $task.Name -TaskPath $task.Path');
+    expect(script).toContain('Register-ScheduledTask -TaskName $task.Name -TaskPath $task.Path -Xml $task.Xml');
+    expect(script).toContain('DMSK_RESTORE_ERROR:');
+    expect(script.indexOf('Unregister-ScheduledTask')).toBeLessThan(script.indexOf('Register-ScheduledTask -TaskName $task.Name'));
+    expect(script).toContain("<Task><RegistrationInfo /></Task>");
   });
 });

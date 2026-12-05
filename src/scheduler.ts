@@ -551,8 +551,13 @@ export interface WindowsScheduledTask {
   name: string;
   path: string;
   description: string;
+  xml?: string;
   /** "<Execute> <Arguments>" */
   actions: string[];
+}
+
+export interface WindowsTaskSnapshot extends WindowsScheduledTask {
+  xml: string;
 }
 
 export interface WindowsTaskAction {
@@ -626,6 +631,48 @@ export function buildWindowsRegisterScript(opts: { action: WindowsTaskAction; ti
   ].join('\n');
 }
 
+function taskSnapshotLiteral(task: WindowsTaskSnapshot): string {
+  return `@{ Name = ${psQuote(task.name)}; Path = ${psQuote(task.path)}; Xml = ${psQuote(task.xml)} }`;
+}
+
+export function buildWindowsReplacementScript(opts: {
+  action: WindowsTaskAction;
+  times: ScheduleTime[];
+  manualTasks: WindowsTaskSnapshot[];
+  automaticTask: WindowsTaskSnapshot | null;
+}): string {
+  const unregisterManualTasks = opts.manualTasks
+    .map((task) => {
+      const snapshot = taskSnapshotLiteral(task);
+      return [
+        `$task = ${snapshot}`,
+        'Unregister-ScheduledTask -TaskName $task.Name -TaskPath $task.Path -Confirm:$false -ErrorAction Stop',
+        '$removed += $task',
+      ].join('\n');
+    })
+    .join('\n');
+  const automaticTask = opts.automaticTask ? taskSnapshotLiteral(opts.automaticTask) : '$null';
+  return [
+    '$removed = @()',
+    `$automatic = ${automaticTask}`,
+    'try {',
+    unregisterManualTasks,
+    buildWindowsRegisterScript({ action: opts.action, times: opts.times }),
+    '} catch {',
+    '  $restore = @($removed)',
+    '  if ($automatic) { $restore += $automatic }',
+    '  $restoreErrors = @()',
+    '  foreach ($task in $restore) {',
+    '    try { Register-ScheduledTask -TaskName $task.Name -TaskPath $task.Path -Xml $task.Xml -Force -ErrorAction Stop | Out-Null } catch {',
+    '      $restoreErrors += "$($task.Path)$($task.Name): $($_.Exception.Message)"',
+    '    }',
+    '  }',
+    "  if ($restoreErrors.Count -gt 0) { throw ('DMSK_RESTORE_ERROR: ' + ($restoreErrors -join '; ')) }",
+    '  throw',
+    '}',
+  ].join('\n');
+}
+
 const PS_ERROR_MARKER = 'DMSK_PS_ERROR:';
 
 /**
@@ -665,7 +712,8 @@ export function findWindowsScheduledTasks(): WindowsScheduledTask[] {
     "  $_.TaskName -like '*damn-my-slow-kt*' -or",
     "  (@($_.Actions) | Where-Object { \"$($_.Execute) $($_.Arguments)\" -like '*damn-my-slow-kt*' })",
     '} | ForEach-Object {',
-    '  [pscustomobject]@{ name = $_.TaskName; path = $_.TaskPath; description = [string]$_.Description;',
+    '  $xml = [string](Export-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -ErrorAction Stop)',
+    '  [pscustomobject]@{ name = $_.TaskName; path = $_.TaskPath; description = [string]$_.Description; xml = $xml;',
     '    actions = @($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)".Trim() }) }',
     '})',
     'ConvertTo-Json -InputObject $found -Depth 4 -Compress',
@@ -679,10 +727,11 @@ export function findWindowsScheduledTasks(): WindowsScheduledTask[] {
   }
   const parsed: unknown = JSON.parse(out.trim() || '[]');
   const list = Array.isArray(parsed) ? parsed : [parsed];
-  return list.map((t: { name?: unknown; path?: unknown; description?: unknown; actions?: unknown }) => ({
+  return list.map((t: { name?: unknown; path?: unknown; description?: unknown; xml?: unknown; actions?: unknown }) => ({
     name: String(t.name ?? ''),
     path: String(t.path ?? ''),
     description: String(t.description ?? ''),
+    xml: String(t.xml ?? ''),
     actions: Array.isArray(t.actions) ? t.actions.map(String) : t.actions ? [String(t.actions)] : [],
   }));
 }
@@ -697,7 +746,14 @@ export interface WindowsInstallOptions {
 }
 
 function taskKey(t: WindowsScheduledTask): string {
-  return JSON.stringify([t.path, t.name, t.description, [...t.actions].sort()]);
+  return JSON.stringify([t.path, t.name, t.description, t.xml ?? '', [...t.actions].sort()]);
+}
+
+function requireTaskSnapshot(task: WindowsScheduledTask): WindowsTaskSnapshot {
+  if (!task.xml?.trim()) {
+    throw new Error(`작업 ${formatWindowsTask(task)}를 복구할 정의를 읽지 못했습니다. 기존 작업을 보존하기 위해 설치를 중단합니다.`);
+  }
+  return { ...task, xml: task.xml };
 }
 
 /** 승인받은 작업 목록과 현재 작업 목록이 같은지 — 확인 프롬프트 사이에 작업이 추가/변경되었으면 false */
@@ -731,6 +787,8 @@ export function installWindows(config: Config, configPath: string, options: Wind
   }
 
   const times = buildScheduleTimes(config);
+  const manualSnapshots = manual.map(requireTaskSnapshot);
+  const automaticSnapshot = auto ? requireTaskSnapshot(auto) : null;
   // npm은 npx.cmd를 node.exe와 같은 폴더에 설치한다
   const bundledNpx = path.join(path.dirname(process.execPath), 'npx.cmd');
   const action = buildWindowsTaskAction({
@@ -740,24 +798,17 @@ export function installWindows(config: Config, configPath: string, options: Wind
     // 작업 스케줄러의 작업 디렉터리는 System32라 상대 경로가 깨진다
     configPath: path.resolve(configPath),
   });
-  // 기존 작업을 먼저 지운다. 삭제가 실패하면 새 작업을 등록하지 않아 중복 실행을 막는다.
-  for (const t of manual) {
-    try {
-      unregisterWindowsTask(t.name, t.path);
-      console.log(`   기존 작업 제거: ${formatWindowsTask(t)}`);
-    } catch (e: unknown) {
-      throw new Error(
-        `기존 작업 제거 실패 (${formatWindowsTask(t)}): ${powerShellErrorMessage(e)}\n` +
-          (auto ? '   기존 자동 등록 작업은 유지됩니다.\n' : '') +
-          '   관리자 권한 터미널에서 다시 실행하거나, 작업 스케줄러(taskschd.msc)에서 직접 삭제한 뒤 다시 실행하세요.',
-      );
-    }
-  }
-
   try {
-    runPowerShell(buildWindowsRegisterScript({ action, times }));
+    runPowerShell(
+      buildWindowsReplacementScript({
+        action,
+        times,
+        manualTasks: manualSnapshots,
+        automaticTask: automaticSnapshot,
+      }),
+    );
   } catch (e: unknown) {
-    throw new Error(`작업 스케줄러 등록 실패: ${powerShellErrorMessage(e)}`);
+    throw new Error(`작업 스케줄러 교체 실패: ${powerShellErrorMessage(e)}`);
   }
 
   console.log(`✅ Windows 작업 스케줄러 ${auto ? '갱신' : '등록'} 완료: ${WINDOWS_TASK_PATH}${WINDOWS_TASK_NAME}`);

@@ -67,6 +67,11 @@ describe('isSameTaskSet', () => {
   it('rejects a task whose action changed after approval', () => {
     expect(isSameTaskSet([a], [{ ...a, actions: ['something else'] }])).toBe(false);
   });
+
+  it('rejects a task definition changed after approval', () => {
+    const approved = { ...a, xml: '<Task><Triggers /></Task>' };
+    expect(isSameTaskSet([approved], [{ ...approved, xml: '<Task><Triggers><Daily /></Triggers></Task>' }])).toBe(false);
+  });
 });
 
 describe('buildWindowsTaskAction', () => {

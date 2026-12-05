@@ -71,18 +71,18 @@ describe('isExtraAuthComplete', () => {
         onAccountsPage: false,
         promptDetected: false,
         loginErrorDetected: false,
-        authenticatedEvidence: false,
+        pageState: 'loading',
       }),
     ).toBe(true);
   });
 
-  it('continues when verification completed on an accounts page without the prompt', () => {
+  it('continues when verification completed on an accounts page with authenticated evidence', () => {
     expect(
       isExtraAuthComplete({
         onAccountsPage: true,
         promptDetected: false,
         loginErrorDetected: false,
-        authenticatedEvidence: true,
+        pageState: 'authenticated',
       }),
     ).toBe(true);
   });
@@ -93,7 +93,7 @@ describe('isExtraAuthComplete', () => {
         onAccountsPage: true,
         promptDetected: true,
         loginErrorDetected: false,
-        authenticatedEvidence: true,
+        pageState: 'authenticated',
       }),
     ).toBe(false);
   });
@@ -104,7 +104,7 @@ describe('isExtraAuthComplete', () => {
         onAccountsPage: true,
         promptDetected: false,
         loginErrorDetected: true,
-        authenticatedEvidence: true,
+        pageState: 'authenticated',
       }),
     ).toBe(false);
   });
@@ -115,7 +115,7 @@ describe('isExtraAuthComplete', () => {
         onAccountsPage: true,
         promptDetected: false,
         loginErrorDetected: false,
-        authenticatedEvidence: false,
+        pageState: 'loading',
       }),
     ).toBe(false);
   });
@@ -126,7 +126,7 @@ describe('isExtraAuthComplete', () => {
         onAccountsPage: true,
         promptDetected: false,
         loginErrorDetected: false,
-        authenticatedEvidence: false,
+        pageState: 'loading',
       }),
     ).toBe(false);
   });
@@ -137,7 +137,7 @@ describe('isExtraAuthComplete', () => {
         onAccountsPage: true,
         promptDetected: false,
         loginErrorDetected: false,
-        authenticatedEvidence: false,
+        pageState: 'login',
       }),
     ).toBe(false);
   });
@@ -165,7 +165,7 @@ describe('synthetic integration with the #20 login-method selection', () => {
         onAccountsPage: true,
         promptDetected: false,
         loginErrorDetected: false,
-        authenticatedEvidence: true,
+        pageState: 'authenticated',
       }),
     ).toBe(true);
   });

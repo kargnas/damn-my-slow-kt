@@ -260,11 +260,13 @@ export interface ExtraAuthSnapshot {
   visible: boolean;
 }
 
+export type ExtraAuthPageState = 'loading' | 'login' | 'authenticated';
+
 export interface ExtraAuthState {
   onAccountsPage: boolean;
   promptDetected: boolean;
   loginErrorDetected: boolean;
-  authenticatedEvidence: boolean;
+  pageState: ExtraAuthPageState;
 }
 
 export function detectsAdditionalAuth(snapshots: readonly ExtraAuthSnapshot[]): boolean {
@@ -284,7 +286,7 @@ export function detectsAdditionalAuth(snapshots: readonly ExtraAuthSnapshot[]): 
 export function isExtraAuthComplete(state: ExtraAuthState): boolean {
   return (
     !state.loginErrorDetected &&
-    (!state.onAccountsPage || (state.authenticatedEvidence && !state.promptDetected))
+    (!state.onAccountsPage || (state.pageState === 'authenticated' && !state.promptDetected))
   );
 }
 
@@ -736,7 +738,7 @@ export class KTProvider {
     });
   }
 
-  private async hasAuthenticatedPageEvidence(): Promise<boolean> {
+  private async getExtraAuthPageState(): Promise<ExtraAuthPageState> {
     const page = this.page!;
     return page.evaluate(() => {
       const text = (document.body?.innerText || '').replace(/\s+/g, ' ');
@@ -745,7 +747,9 @@ export class KTProvider {
       );
       const path = window.location.pathname.toLowerCase();
       const isLoginPath = /(^|\/)(login|auth)(\/|$)/.test(path);
-      return hasAccountMarker && !isLoginPath;
+      if (hasAccountMarker && !isLoginPath) return 'authenticated';
+      if (isLoginPath) return 'login';
+      return 'loading';
     });
   }
 
@@ -789,7 +793,7 @@ export class KTProvider {
     await this.skipPasswordChangeIfPresent();
 
     const promptDetected = detectsAdditionalAuth(await this.getExtraAuthSnapshots());
-    const authenticatedEvidence = await this.hasAuthenticatedPageEvidence();
+    const pageState = await this.getExtraAuthPageState();
     const loginErrorDetected = await page.evaluate(() => {
       const text = document.body?.innerText || '';
       return ['일치하지 않습니다', '잘못 입력', '아이디 또는 비밀번호', '입력 오류'].some((kw) =>
@@ -801,7 +805,7 @@ export class KTProvider {
         onAccountsPage: page.url().includes('accounts.kt.com'),
         promptDetected,
         loginErrorDetected,
-        authenticatedEvidence,
+        pageState,
       })
     ) {
       throw new Error('추가 본인인증이 5분 내에 완료되지 않았습니다. 다시 실행해 인증을 진행해주세요.');

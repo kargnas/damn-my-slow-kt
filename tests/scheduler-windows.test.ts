@@ -12,22 +12,39 @@ import {
   classifyWindowsTasks,
   isSameTaskSet,
   psQuote,
+  WINDOWS_TASK_DESCRIPTION,
 } from '../src/scheduler';
 
 describe('classifyWindowsTasks', () => {
   it('separates the auto-registered task from tasks the user registered manually', () => {
-    const auto = { name: WINDOWS_TASK_NAME, path: WINDOWS_TASK_PATH, actions: ['node.exe "C:\\x\\dist\\index.js" run'] };
+    const auto = {
+      name: WINDOWS_TASK_NAME,
+      path: WINDOWS_TASK_PATH,
+      description: WINDOWS_TASK_DESCRIPTION,
+      actions: ['node.exe "C:\\x\\dist\\index.js" run'],
+    };
     const manual = {
       name: 'KT 자동 속도 측정',
       path: '\\Linus Custom\\',
+      description: '사용자 작업',
       actions: ['npx --yes damn-my-slow-kt run --config C:\\Users\\me\\.damn-my-slow-isp\\config-kt.yaml'],
     };
     expect(classifyWindowsTasks([auto, manual])).toEqual({ auto, manual: [manual] });
   });
 
   it('treats a same-named task in another folder as manual', () => {
-    const other = { name: WINDOWS_TASK_NAME, path: '\\Custom\\', actions: [] };
+    const other = { name: WINDOWS_TASK_NAME, path: '\\Custom\\', description: WINDOWS_TASK_DESCRIPTION, actions: [] };
     expect(classifyWindowsTasks([other])).toEqual({ auto: null, manual: [other] });
+  });
+
+  it('treats a root task without the registration marker as manual', () => {
+    const manuallyCreated = {
+      name: WINDOWS_TASK_NAME,
+      path: WINDOWS_TASK_PATH,
+      description: '사용자 작업',
+      actions: ['manual-command.exe --unrelated'],
+    };
+    expect(classifyWindowsTasks([manuallyCreated])).toEqual({ auto: null, manual: [manuallyCreated] });
   });
 
   it('handles no tasks', () => {
@@ -36,8 +53,8 @@ describe('classifyWindowsTasks', () => {
 });
 
 describe('isSameTaskSet', () => {
-  const a = { name: 'A', path: '\\X\\', actions: ['npx --yes damn-my-slow-kt run'] };
-  const b = { name: 'B', path: '\\', actions: ['damn-my-slow-kt run'] };
+  const a = { name: 'A', path: '\\X\\', description: 'a', actions: ['npx --yes damn-my-slow-kt run'] };
+  const b = { name: 'B', path: '\\', description: 'b', actions: ['damn-my-slow-kt run'] };
 
   it('matches the same tasks regardless of order', () => {
     expect(isSameTaskSet([a, b], [b, a])).toBe(true);
@@ -102,6 +119,7 @@ describe('buildWindowsRegisterScript', () => {
     expect(script).toContain("New-ScheduledTaskAction -Execute 'node.exe' -Argument '\"C:\\a b\\index.js\" run'");
     expect(script).toContain("$triggers = @((New-ScheduledTaskTrigger -Daily -At '04:00'), (New-ScheduledTaskTrigger -Daily -At '22:30'))");
     expect(script).toContain(`-TaskName ${psQuote(WINDOWS_TASK_NAME)} -TaskPath ${psQuote(WINDOWS_TASK_PATH)}`);
+    expect(script).toContain(`-Description ${psQuote(WINDOWS_TASK_DESCRIPTION)}`);
     expect(script).toContain('-Force');
   });
 });

@@ -542,13 +542,15 @@ export function removeLinux(): void {
 // Windows - 작업 스케줄러 (Task Scheduler)
 // ─────────────────────────────────────────────
 
-/** schedule install이 자동 등록하는 작업 — 이름+경로가 정확히 같은 작업만 "자동 등록"으로 간주 */
+/** schedule install이 자동 등록하는 작업의 식별자 */
 export const WINDOWS_TASK_NAME = 'damn-my-slow-kt';
 export const WINDOWS_TASK_PATH = '\\';
+export const WINDOWS_TASK_DESCRIPTION = 'KT 품질보증(SLA) 자동 측정 — damn-my-slow-kt schedule install로 등록됨';
 
 export interface WindowsScheduledTask {
   name: string;
   path: string;
+  description: string;
   /** "<Execute> <Arguments>" */
   actions: string[];
 }
@@ -560,14 +562,16 @@ export interface WindowsTaskAction {
 
 /**
  * 자동 등록 작업과 사용자가 직접 등록한 작업을 구분.
- * 직접 등록한 작업은 이름·폴더가 제각각이라(예: \Custom\KT 자동 속도 측정) 실행 명령으로 찾은 뒤,
- * 자동 등록 이름·경로와 정확히 일치하지 않으면 모두 수동 등록으로 본다.
+ * 이름과 경로가 같아도 등록 description이 다르면 수동 등록으로 본다.
  */
 export function classifyWindowsTasks(tasks: WindowsScheduledTask[]): {
   auto: WindowsScheduledTask | null;
   manual: WindowsScheduledTask[];
 } {
-  const isAuto = (t: WindowsScheduledTask) => t.name === WINDOWS_TASK_NAME && t.path === WINDOWS_TASK_PATH;
+  const isAuto = (t: WindowsScheduledTask) =>
+    t.name === WINDOWS_TASK_NAME &&
+    t.path === WINDOWS_TASK_PATH &&
+    t.description === WINDOWS_TASK_DESCRIPTION;
   return {
     auto: tasks.find(isAuto) || null,
     manual: tasks.filter((t) => !isAuto(t)),
@@ -618,7 +622,7 @@ export function buildWindowsRegisterScript(opts: { action: WindowsTaskAction; ti
       '-DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew',
     `Register-ScheduledTask -TaskName ${psQuote(WINDOWS_TASK_NAME)} -TaskPath ${psQuote(WINDOWS_TASK_PATH)} ` +
       `-Action $action -Trigger $triggers -Settings $settings ` +
-      `-Description ${psQuote('KT 품질보증(SLA) 자동 측정 — damn-my-slow-kt schedule install로 등록됨')} -Force | Out-Null`,
+      `-Description ${psQuote(WINDOWS_TASK_DESCRIPTION)} -Force | Out-Null`,
   ].join('\n');
 }
 
@@ -661,7 +665,7 @@ export function findWindowsScheduledTasks(): WindowsScheduledTask[] {
     "  $_.TaskName -like '*damn-my-slow-kt*' -or",
     "  (@($_.Actions) | Where-Object { \"$($_.Execute) $($_.Arguments)\" -like '*damn-my-slow-kt*' })",
     '} | ForEach-Object {',
-    '  [pscustomobject]@{ name = $_.TaskName; path = $_.TaskPath;',
+    '  [pscustomobject]@{ name = $_.TaskName; path = $_.TaskPath; description = [string]$_.Description;',
     '    actions = @($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)".Trim() }) }',
     '})',
     'ConvertTo-Json -InputObject $found -Depth 4 -Compress',
@@ -675,9 +679,10 @@ export function findWindowsScheduledTasks(): WindowsScheduledTask[] {
   }
   const parsed: unknown = JSON.parse(out.trim() || '[]');
   const list = Array.isArray(parsed) ? parsed : [parsed];
-  return list.map((t: { name?: unknown; path?: unknown; actions?: unknown }) => ({
+  return list.map((t: { name?: unknown; path?: unknown; description?: unknown; actions?: unknown }) => ({
     name: String(t.name ?? ''),
     path: String(t.path ?? ''),
+    description: String(t.description ?? ''),
     actions: Array.isArray(t.actions) ? t.actions.map(String) : t.actions ? [String(t.actions)] : [],
   }));
 }
@@ -692,7 +697,7 @@ export interface WindowsInstallOptions {
 }
 
 function taskKey(t: WindowsScheduledTask): string {
-  return JSON.stringify([t.path, t.name, [...t.actions].sort()]);
+  return JSON.stringify([t.path, t.name, t.description, [...t.actions].sort()]);
 }
 
 /** 승인받은 작업 목록과 현재 작업 목록이 같은지 — 확인 프롬프트 사이에 작업이 추가/변경되었으면 false */
@@ -735,38 +740,24 @@ export function installWindows(config: Config, configPath: string, options: Wind
     // 작업 스케줄러의 작업 디렉터리는 System32라 상대 경로가 깨진다
     configPath: path.resolve(configPath),
   });
-  // 새 작업을 먼저 등록하고 기존 작업을 지운다 — 등록이 실패해도 기존 스케줄이 남도록
+  // 기존 작업을 먼저 지운다. 삭제가 실패하면 새 작업을 등록하지 않아 중복 실행을 막는다.
+  for (const t of manual) {
+    try {
+      unregisterWindowsTask(t.name, t.path);
+      console.log(`   기존 작업 제거: ${formatWindowsTask(t)}`);
+    } catch (e: unknown) {
+      throw new Error(
+        `기존 작업 제거 실패 (${formatWindowsTask(t)}): ${powerShellErrorMessage(e)}\n` +
+          (auto ? '   기존 자동 등록 작업은 유지됩니다.\n' : '') +
+          '   관리자 권한 터미널에서 다시 실행하거나, 작업 스케줄러(taskschd.msc)에서 직접 삭제한 뒤 다시 실행하세요.',
+      );
+    }
+  }
+
   try {
     runPowerShell(buildWindowsRegisterScript({ action, times }));
   } catch (e: unknown) {
     throw new Error(`작업 스케줄러 등록 실패: ${powerShellErrorMessage(e)}`);
-  }
-
-  const removed: WindowsScheduledTask[] = [];
-  for (const t of manual) {
-    try {
-      unregisterWindowsTask(t.name, t.path);
-      removed.push(t);
-      console.log(`   기존 작업 제거: ${formatWindowsTask(t)}`);
-    } catch (e: unknown) {
-      // 관리자 권한으로 만든 작업/폴더는 일반 권한으로 지울 수 없다 (액세스 거부).
-      // 아직 아무것도 지우지 않았고 새로 만든 작업이면 되돌려서 시작 전 상태로 둔다 (같은 시각 중복 실행 방지).
-      let rollback = '';
-      if (removed.length === 0 && !auto) {
-        try {
-          unregisterWindowsTask(WINDOWS_TASK_NAME, WINDOWS_TASK_PATH);
-          rollback = '\n   새로 등록한 작업은 되돌렸습니다 (변경 없음).';
-        } catch {
-          rollback = `\n   새로 등록한 ${WINDOWS_TASK_PATH}${WINDOWS_TASK_NAME} 작업을 되돌리지 못했습니다. 직접 삭제하세요.`;
-        }
-      } else {
-        rollback = `\n   ${WINDOWS_TASK_PATH}${WINDOWS_TASK_NAME}는 등록된 상태입니다. 남은 작업을 직접 삭제해 중복 실행을 막으세요.`;
-      }
-      throw new Error(
-        `기존 작업 제거 실패 (${formatWindowsTask(t)}): ${powerShellErrorMessage(e)}${rollback}\n` +
-          '   관리자 권한 터미널에서 다시 실행하거나, 작업 스케줄러(taskschd.msc)에서 직접 삭제한 뒤 다시 실행하세요.',
-      );
-    }
   }
 
   console.log(`✅ Windows 작업 스케줄러 ${auto ? '갱신' : '등록'} 완료: ${WINDOWS_TASK_PATH}${WINDOWS_TASK_NAME}`);

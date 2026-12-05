@@ -153,7 +153,7 @@ export async function checkAndRunMigrations(
 
       if (reinstall) {
         try {
-          removeSchedule();
+          if (platform !== 'windows') removeSchedule();
           installSchedule(updatedConfig, configPath);
         } catch (e: unknown) {
           const err = e instanceof Error ? e : new Error(String(e));

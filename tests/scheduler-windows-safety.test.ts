@@ -22,14 +22,16 @@ describe('installWindows replacement order', () => {
       name: WINDOWS_TASK_NAME,
       path: WINDOWS_TASK_PATH,
       description: WINDOWS_TASK_DESCRIPTION,
-      xml: '<Task><RegistrationInfo /></Task>',
+      xml: '<Task><Principals><Principal><LogonType>InteractiveToken</LogonType></Principal></Principals></Task>',
+      principalLogonType: 'InteractiveToken',
       actions: ['node.exe old run'],
     };
     const manual = {
       name: 'Manual task',
       path: '\\Custom\\',
       description: '사용자 작업',
-      xml: '<Task><RegistrationInfo /></Task>',
+      xml: '<Task><Principals><Principal><LogonType>InteractiveToken</LogonType></Principal></Principals></Task>',
+      principalLogonType: 'InteractiveToken',
       actions: ['damn-my-slow-kt run'],
     };
     const calls: Array<{ file: string; args: string[] }> = [];
@@ -98,6 +100,41 @@ describe('installWindows replacement order', () => {
     expect(WINDOWS_TASK_NAME).toBe('damn-my-slow-kt');
     expect(WINDOWS_TASK_PATH).toBe('\\');
   });
+
+  it('fails before deletion for a password-logon task', async () => {
+    const { installWindows, WINDOWS_TASK_NAME, WINDOWS_TASK_PATH } = await import('../src/scheduler');
+    const manual = {
+      name: 'Password task',
+      path: '\\Custom\\',
+      description: '사용자 작업',
+      actions: ['damn-my-slow-kt run'],
+      xml: '<Task><Principals><Principal><LogonType>Password</LogonType></Principal></Principals></Task>',
+      principalLogonType: 'Password',
+    };
+    execFileSync.mockImplementationOnce(() => JSON.stringify([manual]));
+
+    const config = {
+      _config_version: 3,
+      credentials: { id: '', password: '' },
+      phone: '',
+      plan: { speed_mbps: 1000 },
+      schedule: {
+        time: '04:00',
+        timezone: 'Asia/Seoul',
+        max_attempts: 1,
+        retry_interval_minutes: 120,
+        stop_on_complaint_success: true,
+      },
+      notification: { discord_webhook: '', telegram_bot_token: '', telegram_chat_id: '' },
+      headless: true,
+      db_path: '/tmp/history.db',
+    };
+
+    expect(() => installWindows(config, '/tmp/config.yaml', { replaceManualTasks: [manual] })).toThrow(/Password/);
+    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(WINDOWS_TASK_NAME).toBe('damn-my-slow-kt');
+    expect(WINDOWS_TASK_PATH).toBe('\\');
+  });
 });
 
 describe('buildWindowsReplacementScript', () => {
@@ -109,6 +146,7 @@ describe('buildWindowsReplacementScript', () => {
       description: '사용자 작업',
       actions: ['manual-command.exe'],
       xml: '<Task><RegistrationInfo /></Task>',
+      principalLogonType: 'InteractiveToken',
     };
     const script = buildWindowsReplacementScript({
       action: { execute: 'node.exe', arguments: 'run' },

@@ -552,12 +552,14 @@ export interface WindowsScheduledTask {
   path: string;
   description: string;
   xml?: string;
+  principalLogonType?: string;
   /** "<Execute> <Arguments>" */
   actions: string[];
 }
 
 export interface WindowsTaskSnapshot extends WindowsScheduledTask {
   xml: string;
+  principalLogonType: string;
 }
 
 export interface WindowsTaskAction {
@@ -673,6 +675,14 @@ export function buildWindowsReplacementScript(opts: {
   ].join('\n');
 }
 
+const RESTORABLE_LOGON_TYPES = new Set(['InteractiveToken', 'S4U', 'ServiceAccount', 'Group']);
+
+export function getWindowsTaskLogonType(xml: string): string {
+  const matches = [...xml.matchAll(/<(?:[\w.-]+:)?LogonType\b[^>]*>\s*([^<]*?)\s*<\/(?:[\w.-]+:)?LogonType>/gi)]
+    .map((match) => match[1].trim());
+  return matches.length === 1 ? matches[0] : matches.join(',');
+}
+
 const PS_ERROR_MARKER = 'DMSK_PS_ERROR:';
 
 /**
@@ -727,13 +737,17 @@ export function findWindowsScheduledTasks(): WindowsScheduledTask[] {
   }
   const parsed: unknown = JSON.parse(out.trim() || '[]');
   const list = Array.isArray(parsed) ? parsed : [parsed];
-  return list.map((t: { name?: unknown; path?: unknown; description?: unknown; xml?: unknown; actions?: unknown }) => ({
-    name: String(t.name ?? ''),
-    path: String(t.path ?? ''),
-    description: String(t.description ?? ''),
-    xml: String(t.xml ?? ''),
-    actions: Array.isArray(t.actions) ? t.actions.map(String) : t.actions ? [String(t.actions)] : [],
-  }));
+  return list.map((t: { name?: unknown; path?: unknown; description?: unknown; xml?: unknown; actions?: unknown; principalLogonType?: unknown }) => {
+    const xml = String(t.xml ?? '');
+    return {
+      name: String(t.name ?? ''),
+      path: String(t.path ?? ''),
+      description: String(t.description ?? ''),
+      xml,
+      principalLogonType: String(t.principalLogonType ?? getWindowsTaskLogonType(xml)),
+      actions: Array.isArray(t.actions) ? t.actions.map(String) : t.actions ? [String(t.actions)] : [],
+    };
+  });
 }
 
 function formatWindowsTask(t: WindowsScheduledTask): string {
@@ -746,14 +760,27 @@ export interface WindowsInstallOptions {
 }
 
 function taskKey(t: WindowsScheduledTask): string {
-  return JSON.stringify([t.path, t.name, t.description, t.xml ?? '', [...t.actions].sort()]);
+  return JSON.stringify([
+    t.path,
+    t.name,
+    t.description,
+    t.principalLogonType ?? '',
+    t.xml ?? '',
+    [...t.actions].sort(),
+  ]);
 }
 
 function requireTaskSnapshot(task: WindowsScheduledTask): WindowsTaskSnapshot {
   if (!task.xml?.trim()) {
     throw new Error(`작업 ${formatWindowsTask(task)}를 복구할 정의를 읽지 못했습니다. 기존 작업을 보존하기 위해 설치를 중단합니다.`);
   }
-  return { ...task, xml: task.xml };
+  const principalLogonType = task.principalLogonType || getWindowsTaskLogonType(task.xml);
+  if (!RESTORABLE_LOGON_TYPES.has(principalLogonType)) {
+    throw new Error(
+      `작업 ${formatWindowsTask(task)}의 logon type '${principalLogonType || 'unknown'}'은 자격 증명 없이 복구할 수 없습니다. 기존 작업을 보존하기 위해 설치를 중단합니다.`,
+    );
+  }
+  return { ...task, xml: task.xml, principalLogonType };
 }
 
 /** 승인받은 작업 목록과 현재 작업 목록이 같은지 — 확인 프롬프트 사이에 작업이 추가/변경되었으면 false */

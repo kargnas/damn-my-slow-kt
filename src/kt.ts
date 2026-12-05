@@ -252,6 +252,42 @@ export interface RunOptions {
   debug?: boolean;
 }
 
+export interface ExtraAuthSnapshot {
+  text: string;
+  hasVerificationInput: boolean;
+  hasVerificationAction: boolean;
+  isLoginMethodSelection: boolean;
+  visible: boolean;
+}
+
+export interface ExtraAuthState {
+  onAccountsPage: boolean;
+  promptDetected: boolean;
+  loginErrorDetected: boolean;
+  authenticatedEvidence: boolean;
+}
+
+export function detectsAdditionalAuth(snapshots: readonly ExtraAuthSnapshot[]): boolean {
+  return snapshots.some((snapshot) => {
+    if (!snapshot.visible || snapshot.isLoginMethodSelection) return false;
+    const text = snapshot.text.replace(/\s+/g, ' ').trim();
+    const hasAuthMarker = ['본인인증', '인증번호', '추가 인증', 'PASS 인증', '문자 인증'].some((marker) =>
+      text.includes(marker),
+    );
+    return (
+      hasAuthMarker &&
+      (snapshot.hasVerificationInput || snapshot.hasVerificationAction)
+    );
+  });
+}
+
+export function isExtraAuthComplete(state: ExtraAuthState): boolean {
+  return (
+    !state.loginErrorDetected &&
+    (!state.onAccountsPage || (state.authenticatedEvidence && !state.promptDetected))
+  );
+}
+
 function defaultResult(): SpeedTestResult {
   return {
     download_mbps: 0,
@@ -650,6 +686,69 @@ export class KTProvider {
     }
   }
 
+  private async getExtraAuthSnapshots(): Promise<ExtraAuthSnapshot[]> {
+    const page = this.page!;
+    return page.evaluate(() => {
+      const selectors = [
+        'form',
+        '[role="dialog"]',
+        '[id*="auth"]',
+        '[id*="cert"]',
+        '[class*="auth"]',
+        '[class*="cert"]',
+      ];
+
+      return Array.from(document.querySelectorAll(selectors.join(','))).map((element) => {
+        const controls = Array.from(element.querySelectorAll('button, a, input'));
+        const controlText = controls
+          .map((control) => {
+            if (control instanceof HTMLInputElement) {
+              return `${control.value} ${control.name} ${control.id} ${control.placeholder}`;
+            }
+            return control.textContent || '';
+          })
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const elementText = element.textContent || '';
+        const style = window.getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+
+        return {
+          text: elementText,
+          hasVerificationInput: controls.some(
+            (control) =>
+              control instanceof HTMLInputElement &&
+              /인증|otp|code|sms/i.test(
+                `${control.name} ${control.id} ${control.placeholder} ${control.type}`,
+              ),
+          ),
+          hasVerificationAction: /본인인증|인증번호|인증 요청|인증하기|문자 인증|PASS 인증/.test(controlText),
+          isLoginMethodSelection:
+            controlText.replace(/\s+/g, '').includes('아이디로그인') ||
+            /로그인 방법|로그인 방식/.test(elementText),
+          visible:
+            style.display !== 'none' &&
+            style.visibility !== 'hidden' &&
+            (rect.width > 0 || rect.height > 0),
+        } satisfies ExtraAuthSnapshot;
+      });
+    });
+  }
+
+  private async hasAuthenticatedPageEvidence(): Promise<boolean> {
+    const page = this.page!;
+    return page.evaluate(() => {
+      const text = (document.body?.innerText || '').replace(/\s+/g, ' ');
+      const hasAccountMarker = ['로그아웃', '마이페이지', '회원정보', '인증 완료'].some((marker) =>
+        text.includes(marker),
+      );
+      const path = window.location.pathname.toLowerCase();
+      const isLoginPath = /(^|\/)(login|auth)(\/|$)/.test(path);
+      return hasAccountMarker && !isLoginPath;
+    });
+  }
+
   // 로그인 제출 후에도 accounts.kt.com에 머물러 있고 본인인증 화면이 떠 있으면,
   // 자동 실행에서는 명확한 안내와 함께 실패시키고, --debug 모드에서는
   // 사용자가 직접 인증을 마칠 때까지 대기한다. KT의 추가 인증은 계정 단위로
@@ -661,10 +760,7 @@ export class KTProvider {
       return;
     }
 
-    const needsExtraAuth = await page.evaluate(() => {
-      const text = document.body?.innerText || '';
-      return ['본인인증', '인증번호', '추가 인증', 'PASS 인증'].some((kw) => text.includes(kw));
-    });
+    const needsExtraAuth = detectsAdditionalAuth(await this.getExtraAuthSnapshots());
     if (!needsExtraAuth) {
       return;
     }
@@ -692,7 +788,22 @@ export class KTProvider {
     await sleep(2000);
     await this.skipPasswordChangeIfPresent();
 
-    if (page.url().includes('accounts.kt.com')) {
+    const promptDetected = detectsAdditionalAuth(await this.getExtraAuthSnapshots());
+    const authenticatedEvidence = await this.hasAuthenticatedPageEvidence();
+    const loginErrorDetected = await page.evaluate(() => {
+      const text = document.body?.innerText || '';
+      return ['일치하지 않습니다', '잘못 입력', '아이디 또는 비밀번호', '입력 오류'].some((kw) =>
+        text.includes(kw),
+      );
+    });
+    if (
+      !isExtraAuthComplete({
+        onAccountsPage: page.url().includes('accounts.kt.com'),
+        promptDetected,
+        loginErrorDetected,
+        authenticatedEvidence,
+      })
+    ) {
       throw new Error('추가 본인인증이 5분 내에 완료되지 않았습니다. 다시 실행해 인증을 진행해주세요.');
     }
     info('추가 인증 완료 — 이후 실행부터는 인증 없이 로그인됩니다');

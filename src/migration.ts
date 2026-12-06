@@ -141,7 +141,7 @@ export async function checkAndRunMigrations(
   // 스케줄 재등록
   if (needScheduleReinstall) {
     const platform = getPlatform();
-    if (platform !== 'windows' && platform !== 'unknown') {
+    if (platform !== 'unknown') {
       const { reinstall } = await inquirer.prompt([
         {
           type: 'confirm',
@@ -153,7 +153,7 @@ export async function checkAndRunMigrations(
 
       if (reinstall) {
         try {
-          removeSchedule();
+          if (platform !== 'windows') removeSchedule();
           installSchedule(updatedConfig, configPath);
         } catch (e: unknown) {
           const err = e instanceof Error ? e : new Error(String(e));

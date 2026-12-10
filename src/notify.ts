@@ -1,16 +1,16 @@
 /**
- * Discord / Telegram 알림
+ * Discord / Slack / Telegram 알림
  */
 
 import axios from 'axios';
 import { Config } from './config';
 import { SpeedRecord } from './db';
 
-export function formatRecord(record: SpeedRecord): string {
+function formatRecordWithMarker(record: SpeedRecord, marker: string): string {
   // 자동화 오류로 측정 자체가 실패한 경우 — 속도값이 0이어도 의미 없음
   if (record.error) {
     return (
-      `**인터넷 속도 측정 실패** (${record.measured_at.slice(0, 16)})\n` +
+      `${marker}인터넷 속도 측정 실패${marker} (${record.measured_at.slice(0, 16)})\n` +
       `🚨 오류: ${record.error}`
     );
   }
@@ -24,11 +24,15 @@ export function formatRecord(record: SpeedRecord): string {
   }
 
   return (
-    `**인터넷 속도 측정 결과** (${record.measured_at.slice(0, 16)})\n` +
+    `${marker}인터넷 속도 측정 결과${marker} (${record.measured_at.slice(0, 16)})\n` +
     `${slaEmoji} SLA: ${record.sla_result.toUpperCase()}\n` +
     `⬇️ 다운로드: ${record.download_mbps.toFixed(1)} Mbps` +
     complaintInfo
   );
+}
+
+export function formatRecord(record: SpeedRecord): string {
+  return formatRecordWithMarker(record, '**');
 }
 
 export async function notifyDiscord(webhookUrl: string, record: SpeedRecord): Promise<boolean> {
@@ -54,6 +58,26 @@ export async function notifyDiscord(webhookUrl: string, record: SpeedRecord): Pr
   } catch (e: unknown) {
     const err = e instanceof Error ? e : new Error(String(e));
     console.error(`Discord 알림 실패: ${err.message}`);
+    return false;
+  }
+}
+
+export async function notifySlack(webhookUrl: string, record: SpeedRecord): Promise<boolean> {
+  if (!webhookUrl) return false;
+
+  const message = formatRecordWithMarker(record, '*');
+
+  try {
+    await axios.post(
+      webhookUrl,
+      { text: `🐌 damn-my-slow-kt\n${message}` },
+      { timeout: 10000 },
+    );
+    console.log('Slack 알림 전송 완료');
+    return true;
+  } catch (e: unknown) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    console.error(`Slack 알림 실패: ${err.message}`);
     return false;
   }
 }
@@ -88,6 +112,10 @@ export async function sendNotifications(config: Config, record: SpeedRecord): Pr
 
   if (notif.discord_webhook) {
     await notifyDiscord(notif.discord_webhook, record);
+  }
+
+  if (notif.slack_webhook) {
+    await notifySlack(notif.slack_webhook, record);
   }
 
   if (notif.telegram_bot_token && notif.telegram_chat_id) {
